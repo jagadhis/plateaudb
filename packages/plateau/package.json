@@ -1,6 +1,6 @@
 {
   "name": "plateaudb",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "description": "A browser database on OPFS with an IndexedDB-compatible API, written in Rust and compiled to WebAssembly; multi-key query time stays near-flat as rows grow",
   "license": "MIT",
@@ -46,11 +46,16 @@
     "test": "bun test test/",
     "typecheck": "tsc --noEmit",
     "conformance": "bun conformance/run.ts",
+    "dexie": "bun dexie/run.ts",
     "multitab": "bun conformance/multitab.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.3.0",
+    "dexie": "4.4.7",
     "playwright": "1.65.0",
+    "qunitjs": "1.23.1",
+    "rxjs": "7.8.2",
+    "sorted-json": "0.3.0",
     "typescript": "^5.9.0",
     "vite": "^8.0.0"
   }

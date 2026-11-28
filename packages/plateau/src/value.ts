@@ -16,11 +16,25 @@
 //   {"$ab":base64} ArrayBuffer  {"$ta":[type,base64]} typed array or DataView (own copy of its bytes)
 //   {"$sa":[length,[[i,v]...]]} sparse array       {"$m":[[k,v]...]} Map    {"$set":[v...]} Set
 //   {"$r":n} the n-th object of the value again (shared references and cycles, by first-visit order)
+//   {"$bl":[type,base64]} Blob  {"$fi":[name,lastModified,type,base64]} File
 //
-// Other platform objects (Blob, File, ImageData, Error, ...), functions and symbols throw
+// A Blob's bytes can only be read synchronously in a worker (FileReaderSync). On the main thread
+// the encoder writes {"$bp":i} for the i-th Blob or File and hands the objects back beside the text;
+// they go to the worker with the row, which reads them and writes their bytes in place
+// (`fillBlobs`). A Blob never changes, so reading it later stores what it held at the call.
+//
+// Other platform objects (ImageData, CryptoKey, Error, ...), functions and symbols throw
 // DataCloneError; native IndexedDB clones some of them, plateau does not store them (yet).
 
-const TAGS = new Set(["$u", "$n", "$bi", "$d", "$re", "$bo", "$no", "$so", "$ab", "$ta", "$sa", "$m", "$set", "$r"]);
+const TAGS = new Set(["$u", "$n", "$bi", "$d", "$re", "$bo", "$no", "$so", "$ab", "$ta", "$sa", "$m", "$set", "$r", "$bl", "$fi", "$bp"]);
+
+declare const FileReaderSync: { new (): { readAsArrayBuffer(b: Blob): ArrayBuffer } } | undefined;
+
+/** The stored tag of a Blob or File, its bytes read now; only where FileReaderSync exists. */
+function blobTag(b: Blob): Record<string, unknown> {
+  const bytes = toBase64(new Uint8Array(new FileReaderSync!().readAsArrayBuffer(b)));
+  return typeof File !== "undefined" && b instanceof File ? { $fi: [b.name, b.lastModified, b.type, bytes] } : { $bl: [b.type, bytes] };
+}
 
 const VIEWS: Record<string, new (b: ArrayBuffer) => ArrayBufferView> = {
   Int8Array,
@@ -68,6 +82,8 @@ function unnum(v: unknown): number {
 class Encoder {
   tagged = false;
   ids = new Map<object, number>();
+
+  constructor(readonly blobs?: Blob[]) {}
 
   tag(o: Record<string, unknown>): unknown {
     this.tagged = true;
@@ -144,6 +160,11 @@ class Encoder {
         for (const x of v as Set<unknown>) items.push(this.walk(x));
         return this.tag({ $set: items });
       }
+      case "Blob":
+      case "File":
+        if (typeof FileReaderSync !== "undefined") return this.tag(blobTag(v as Blob));
+        if (this.blobs) return this.tag({ $bp: this.blobs.push(v as Blob) - 1 });
+        throw cloneError(`An object of type ${kind}`);
       default:
         if (ArrayBuffer.isView(v) && kind in VIEWS) {
           return this.tag({ $ta: [kind, toBase64(new Uint8Array(v.buffer, v.byteOffset, v.byteLength))] });
@@ -162,11 +183,20 @@ class Encoder {
   }
 }
 
-/** The stored form of `v`. Throws DataCloneError for a type plateau does not store. */
-export function encodeValue(v: unknown): string {
-  const e = new Encoder();
+/** The stored form of `v`. Throws DataCloneError for a type plateau does not store. Outside a
+ * worker, a Blob or File in `v` is pushed to `blobs` and stands as a placeholder for `fillBlobs`;
+ * without `blobs` it throws DataCloneError there. */
+export function encodeValue(v: unknown, blobs?: Blob[]): string {
+  const e = new Encoder(blobs);
   const tree = e.walk(v);
   return (e.tagged ? "T" : "J") + JSON.stringify(tree);
+}
+
+/** In the worker: the stored form `encodeValue` wrote with each Blob placeholder replaced by the
+ * blob's bytes. A placeholder's text cannot occur otherwise: a "$" key of the data gets another
+ * "$", and a string holding it is escaped. */
+export function fillBlobs(s: string, blobs: Blob[]): string {
+  return s.replace(/\{"\$bp":(\d+)\}/g, (_, i: string) => JSON.stringify(blobTag(blobs[Number(i)])));
 }
 
 /** A fresh copy of the value `encodeValue` stored. */
@@ -227,6 +257,16 @@ class Decoder {
         case "$ab":
           out = fromBase64(x as string);
           break;
+        case "$bl": {
+          const [type, b64] = x as [string, string];
+          out = new Blob([fromBase64(b64)], { type });
+          break;
+        }
+        case "$fi": {
+          const [name, lastModified, type, b64] = x as [string, number, string, string];
+          out = new File([fromBase64(b64)], name, { type, lastModified });
+          break;
+        }
         case "$ta": {
           const [kind, b64] = x as [string, string];
           out = new VIEWS[kind](fromBase64(b64));

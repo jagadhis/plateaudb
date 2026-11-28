@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dexie's tests on plateau</title>
+  </head>
+  <body>
+    <p id="status">loading</p>
+    <div id="qunit"></div>
+    <div id="qunit-fixture"></div>
+    <script src="/vendor/qunit.js"></script>
+    <script>
+      // As Dexie's test/karma-env.js: the tests import QUnit's globals as properties of QUnit.
+      QUnit.config.autostart = false;
+      QUnit.config.testTimeout = 60000;
+      for (const n of ["asyncTest", "test", "module", "ok", "equal", "notEqual", "deepEqual", "notDeepEqual", "strictEqual", "notStrictEqual", "start", "stop", "expect", "throws", "raises"]) {
+        if (typeof window[n] !== "undefined" && !QUnit[n]) QUnit[n] = window[n];
+      }
+      window.workerImports = [new URL("/vendor/dexie.js", location.href).href];
+      window.workerSource = "/vendor/worker.js";
+    </script>
+    <script src="/vendor/dexie.js"></script>
+    <script type="module" src="./page.ts"></script>
+  </body>
+</html>

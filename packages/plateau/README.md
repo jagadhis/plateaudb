@@ -6,7 +6,7 @@ It keeps a compressed bitmap of row ids for each value of a field you declare, s
 filters on several fields (`team = 7 AND state IN (1, 2) ORDER BY updatedAt DESC LIMIT 50`) costs
 roughly the size of its result, not the size of the table.
 
-Status: 0.3.0, pre-1.0. Read [Known limits](#known-limits) before you put data in it that you
+Status: 0.4.0, pre-1.0. Read [Known limits](#known-limits) before you put data in it that you
 cannot rebuild.
 
 ## Install
@@ -63,6 +63,26 @@ Databases, object stores, indexes (unique and multiEntry), key ranges, cursors, 
 auto-commit, and the `upgradeneeded`, `versionchange`, `blocked`, `complete`, `abort`, `success` and
 `error` events behave as IndexedDB's do. `promise(request)` is a small helper that resolves with
 `request.result` or rejects with `request.error`.
+
+## Use with Dexie
+
+Dexie reads its `indexedDB` and `IDBKeyRange` from `Dexie.dependencies`, so one line before the
+first `new Dexie(...)` moves every database onto plateau:
+
+```js
+import Dexie from "dexie";
+import { plateau, PlateauKeyRange } from "plateaudb";
+
+Object.assign(Dexie.dependencies, { indexedDB: plateau, IDBKeyRange: PlateauKeyRange });
+
+const db = new Dexie("shop");
+db.version(1).stores({ orders: "id, status" });
+```
+
+`new Dexie("shop", { indexedDB: plateau, IDBKeyRange: PlateauKeyRange })` does the same for one
+database. Dexie 4.4.7's own unit tests (317) run against plateau in Chromium, WebKit and Firefox:
+316 pass on OPFS and 317 on the fallback. The one difference is `CryptoKey` values (see
+[Known limits](#known-limits)). Run them with `bun run dexie` in the repository.
 
 ## Multi-key queries: `store.query`
 
@@ -194,7 +214,7 @@ so `memoryStats` reports the peak.
 ## Browser support
 
 Measured with Playwright on macOS 27.2: Chromium 158, WebKit 27.2 and Firefox 159. In all three
-the engine runs on OPFS and passes 87 of 87 conformance tests and the multi-tab tests; the packed
+the engine runs on OPFS and passes 91 of 91 conformance tests and the multi-tab tests; the packed
 package works in a fresh Vite app in a persistent profile and in a Playwright ephemeral context.
 
 plateau's engine needs OPFS with `FileSystemSyncAccessHandle` in a dedicated worker, module
@@ -204,7 +224,7 @@ on the browser's IndexedDB (see [the fallback](#where-plateau-cannot-run-the-ind
 In a WebKit ephemeral session (Playwright's default, non-persistent context) OPFS is not available,
 so plateau runs on the fallback; with a persistent profile it runs on OPFS. Firefox's ephemeral
 context runs on OPFS. Measured with Playwright: on the fallback, conformance matches the browser's
-own IndexedDB (87 of 87 in Chromium and WebKit, 84 of 87 in Firefox) with OPFS, `Worker` or
+own IndexedDB (91 of 91 in Chromium and WebKit, 88 of 91 in Firefox) with OPFS, `Worker` or
 WebAssembly removed, the WASM failing to compile, the worker failing to load, and in a WebKit
 ephemeral context. Private browsing modes are not measured.
 
@@ -219,8 +239,8 @@ On OPFS, plateau keeps `-0` and fires `blocked` in Firefox too.
 
 ## Known limits
 
-- **Conformance:** 87 of 87 WPT-style IndexedDB tests pass on OPFS in Chromium, WebKit and
-  Firefox, as they do on native IndexedDB in Chromium and WebKit (Firefox's own passes 84, see
+- **Conformance:** 91 of 91 WPT-style IndexedDB tests pass on OPFS in Chromium, WebKit and
+  Firefox, as they do on native IndexedDB in Chromium and WebKit (Firefox's own passes 88, see
   [Browser support](#browser-support)). Since 0.3.0 a key stored as `-0` comes back as `-0`; keys
   written by 0.2.0 or earlier stored `-0` as `0` and still read as `0`.
 - **No downgrade:** once 0.3.0 stores a `-0` key in a store, 0.2.0 fails to read that store
@@ -230,8 +250,9 @@ On OPFS, plateau keeps `-0` and fires `blocked` in Firefox too.
 - **First open:** the page's first call waits for the worker to check that it can open an OPFS
   file before the database opens: about 1 ms more to the first open on a fresh page (medians of
   10 page loads: Chromium 10.2 ms against 9.6 ms without the check, WebKit 15.0 ms against 14.0 ms).
-- **Values:** `Blob`, `File`, `ImageData` and `Error` values throw `DataCloneError`.
-- `plateau.databases()` returns an empty list on OPFS.
+- **Values:** `ImageData`, `Error` and `CryptoKey` values throw `DataCloneError` (a non-extractable
+  key has no bytes to write). `Blob` and `File` are stored, except in the rest of a typed store.
+  In a WebKit ephemeral context, on the fallback, WebKit's own IndexedDB cannot store a `Blob`.
 - **Start-up:** the first query on a fresh page load costs more than native IndexedDB, because the
   worker starts and the WASM compiles (measured through the API at 1M rows in Chromium: 8-13 ms
   against native 4-5 ms). Reopening and warm queries are faster than native.
