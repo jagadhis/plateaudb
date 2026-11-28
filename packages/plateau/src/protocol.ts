@@ -51,7 +51,7 @@ export type Op =
   /** First record (or key) in a range, of a store or an index. */
   /** As keys (`key`), the results are raw encodings where a key holds -0: they are only decoded. */
   | { o: "first"; s: string; i?: string; r: WireRange; key: boolean }
-  | { o: "all"; s: string; i?: string; r: WireRange | null; n: number; key: boolean }
+  | { o: "all"; s: string; i?: string; r: WireRange | null; n: number; key: boolean; d?: Direction }
   | { o: "count"; s: string; i?: string; r: WireRange | null }
   /** Puts; one result per row (its encoded key, raw where it holds -0). `t` holds a typed store's declared fields in
    * column order; `v` the stored form of the rest of the value (or of the whole value). */
@@ -82,6 +82,8 @@ export interface PutRow {
   v: string;
   t?: unknown[];
   add: boolean;
+  /** The Blobs and Files the value holds, in the order of its `$bp` placeholders (`fillBlobs`). */
+  b?: Blob[];
 }
 
 /** A cursor step's answer: encoded key, encoded primary key, value if asked. `sk` and `sp` are their
@@ -121,6 +123,8 @@ export type CallMessage =
   | { t: "open"; id: number; db: string }
   | { t: "close"; id: number; db: string }
   | { t: "delete"; id: number; db: string }
+  /** The databases on OPFS with their versions. */
+  | { t: "list"; id: number }
   /** Sets the runtime's memory budget in bytes; null for no limit. */
   | { t: "budget"; id: number; bytes: number | null }
   /** Memory facts, and the file sizes of `db` if it is open. */

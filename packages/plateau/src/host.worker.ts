@@ -28,8 +28,8 @@
 
 import { Db, cachedBytes, initSync, memoryBudget, setMemoryBudget } from "plateau-engine";
 import { decodeKey, encodeNumberKey, encodedNumber, indexKeys, injectKey, skipKey, spelledKey, type SpelledKey, type WireRange } from "./key";
-import type { CallMessage, CallReply, Catalog, ColumnDecl, CursorHit, IndexDef, MemoryStats, Op, PutRow, StoreDef, TxMessage, TxReply } from "./protocol";
-import { decodeValue, encodeValue } from "./value";
+import type { CallMessage, CallReply, Catalog, ColumnDecl, CursorHit, Direction, IndexDef, MemoryStats, Op, PutRow, StoreDef, TxMessage, TxReply } from "./protocol";
+import { decodeValue, encodeValue, fillBlobs } from "./value";
 
 interface SyncAccessHandle {
   read(buf: Uint8Array, o?: { at: number }): number;
@@ -580,6 +580,23 @@ class StoreHost {
   }
 }
 
+/** Up to `n` (0: no limit) entries in `r` in direction `d`, as getAll, getAllKeys and getAllRecords
+ * read them; with a unique direction, per key the entry a cursor would stop on (the lowest primary
+ * key, either way). */
+function directedScan(s: StoreHost, ix: IndexDef | null, r: WireRange | null, n: number, d: Direction): Ent[] {
+  const desc = d === "prev" || d === "prevunique";
+  const unique = d.endsWith("unique");
+  let ents = s.scan(ix, rangeLo(r), rangeHi(r), desc, unique || n <= 0 ? Infinity : n);
+  if (unique) {
+    const firsts = new Map<string, Ent>();
+    // Per key the entry with the lowest primary key: the first ascending, the last descending.
+    for (const e of ents) if (desc || !firsts.has(e.k)) firsts.set(e.k, e);
+    ents = [...firsts.values()];
+    if (n > 0) ents = ents.slice(0, n);
+  }
+  return ents;
+}
+
 /** An entry as a cursor step hands it back. */
 function hitOf(e: Ent): CursorHit {
   const h: CursorHit = { k: e.k, p: e.p };
@@ -818,6 +835,10 @@ class DatabaseHost {
         const s = this.touched(tx, this.store(op.s));
         for (const row of op.rows) {
           try {
+            if (row.b) {
+              row.v = fillBlobs(row.v, row.b);
+              delete row.b;
+            }
             res.push(s.put(row));
           } catch (e) {
             fail(e, res.length);
@@ -846,22 +867,12 @@ class DatabaseHost {
       }
       case "all": {
         const s = this.store(op.s);
-        const ix = op.i === undefined ? null : s.index(op.i);
-        const ents = s.scan(ix, rangeLo(op.r), rangeHi(op.r), false, op.n > 0 ? op.n : Infinity);
+        const ents = directedScan(s, op.i === undefined ? null : s.index(op.i), op.r, op.n, op.d ?? "next");
         return op.key ? ents.map((e) => e.sp ?? e.p) : s.values(ents);
       }
       case "recs": {
         const s = this.store(op.s);
-        const ix = op.i === undefined ? null : s.index(op.i);
-        const desc = op.d === "prev" || op.d === "prevunique";
-        let ents = s.scan(ix, rangeLo(op.r), rangeHi(op.r), desc, op.d.endsWith("unique") ? Infinity : op.n > 0 ? op.n : Infinity);
-        if (op.d.endsWith("unique")) {
-          const firsts = new Map<string, Ent>();
-          // Per key the entry with the lowest primary key: the first ascending, the last descending.
-          for (const e of ents) if (desc || !firsts.has(e.k)) firsts.set(e.k, e);
-          ents = [...firsts.values()];
-          if (op.n > 0) ents = ents.slice(0, op.n);
-        }
+        const ents = directedScan(s, op.i === undefined ? null : s.index(op.i), op.r, op.n, op.d);
         const vals = s.values(ents);
         return ents.map((e, i) => ({ ...hitOf(e), v: vals[i] }));
       }
@@ -1124,6 +1135,18 @@ async function host(name: string): Promise<DatabaseHost> {
   return h;
 }
 
+/** Closes a database's files a while after its last connection closed. As Chromium keeps a
+ * database's backing store open for two seconds after that, the files stay open that long, so a
+ * quick reopen finds them ready. */
+function closeLater(h: DatabaseHost): void {
+  h.closeTimer = setTimeout(() => {
+    h.closeTimer = null;
+    if (h.conns > 0 || hosts.get(h.name) !== h) return;
+    h.close();
+    hosts.delete(h.name);
+  }, CLOSE_DELAY_MS);
+}
+
 let probed: Promise<void> | null = null;
 
 /** Whether this worker can run the engine on OPFS: the WASM started, and a sync access handle on
@@ -1156,17 +1179,25 @@ async function call(m: CallMessage): Promise<unknown> {
     }
     case "close": {
       const h = hosts.get(m.db);
-      // As Chromium keeps a database's backing store open for two seconds after its last
-      // connection closes, the files stay open that long, so a quick reopen finds them ready.
-      if (h && --h.conns <= 0) {
-        h.closeTimer = setTimeout(() => {
-          h.closeTimer = null;
-          if (h.conns > 0 || hosts.get(m.db) !== h) return;
-          h.close();
-          hosts.delete(m.db);
-        }, CLOSE_DELAY_MS);
-      }
+      if (h && --h.conns <= 0) closeLater(h);
       return null;
+    }
+    case "list": {
+      // Each database's directory; its version from its catalog, read as an open would (the files
+      // then close as after a last connection). One with no committed version is left out.
+      const out: { name: string; version: number }[] = [];
+      for await (const name of (await rootDir() as unknown as { keys(): AsyncIterable<string> }).keys()) {
+        if (!name.startsWith("db-")) continue;
+        const db = decodeURIComponent(name.slice(3));
+        try {
+          const h = await host(db);
+          if (h.conns <= 0 && h.closeTimer === null) closeLater(h);
+          if (h.cat.version > 0) out.push({ name: db, version: h.cat.version });
+        } catch (e) {
+          console.warn(`plateau: listing ${db}, which does not open: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      return out;
     }
     case "budget":
       await wasmReady;

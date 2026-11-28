@@ -190,6 +190,21 @@ promise_test("factory.cmp orders keys and rejects invalid ones", async (_t, env)
   assert_throws_dom("DataError", () => f.cmp([1, undefined], 1));
 });
 
+promise_test("databases: lists an open and a closed database with their versions, and no longer one deleted", async (t, env) => {
+  const a = t.dbName("a");
+  const b = t.dbName("b");
+  await openDb(t, env, (db) => db.createObjectStore("s"), 3, a);
+  const db = await openDb(t, env, () => {}, 1, b);
+  db.close();
+  const find = async () => {
+    const list = await (env.factory as unknown as { databases(): Promise<{ name: string; version: number }[]> }).databases();
+    return Object.fromEntries(list.filter((d) => d.name === a || d.name === b).map((d) => [d.name, d.version]));
+  };
+  assert_same(await find(), { [a]: 3, [b]: 1 });
+  await req(env.factory.deleteDatabase(b));
+  assert_same(await find(), { [a]: 3 });
+});
+
 // Object stores (idbdatabase_createObjectStore*.any.js, idbdatabase_deleteObjectStore*.any.js).
 
 promise_test("createObjectStore: attributes, sorted objectStoreNames", async (t, env) => {
@@ -689,6 +704,52 @@ promise_test("values: the value is cloned when put is called, and each get retur
   assert_not_equals(a, b);
 });
 
+promise_test("values: a Blob and a File round-trip with their bytes, type, name and lastModified, also held twice and after reopen", async (t, env) => {
+  const name = t.dbName();
+  const db = await openDb(t, env, (db) => db.createObjectStore("s", { keyPath: "id" }), 1, name);
+  const blob = new Blob(["hello ", "blob"], { type: "text/plain" });
+  const file = new File([new Uint8Array([0, 1, 2, 255])], "four.bin", { type: "application/octet-stream", lastModified: 1700000000000 });
+  const tx = db.transaction("s", "readwrite");
+  tx.objectStore("s").put({ id: 1, blob, file, twice: [blob, blob] });
+  tx.objectStore("s").put({ id: 2, empty: new Blob([]) });
+  await done(tx);
+  const check = async (d: IDBDatabase) => {
+    const v = await req(d.transaction("s").objectStore("s").get(1));
+    assert_true(v.blob instanceof Blob, "a Blob comes back");
+    assert_equals(v.blob.type, "text/plain");
+    assert_equals(await v.blob.text(), "hello blob");
+    assert_true(v.file instanceof File, "a File comes back as a File");
+    assert_equals(v.file.name, "four.bin");
+    assert_equals(v.file.lastModified, 1700000000000);
+    assert_equals(v.file.type, "application/octet-stream");
+    assert_same(new Uint8Array(await v.file.arrayBuffer()), new Uint8Array([0, 1, 2, 255]));
+    // Not asserted: that one Blob held twice is one object again. WebKit's own clone hands back two.
+    assert_equals(await v.twice[0].text(), "hello blob");
+    assert_equals(await v.twice[1].text(), "hello blob");
+    const e = await req(d.transaction("s").objectStore("s").get(2));
+    assert_equals(e.empty.size, 0);
+  };
+  await check(db);
+  db.close();
+  await check(await req<IDBDatabase>(env.factory.open(name, 1)).then((d) => (t.add_cleanup(() => d.close()), d)));
+});
+
+promise_test("values: a Blob put through a cursor's update and with an out-of-line key reads back", async (t, env) => {
+  const db = await openDb(t, env, (db) => db.createObjectStore("s"));
+  let tx = db.transaction("s", "readwrite");
+  tx.objectStore("s").put({ n: 1 }, "a");
+  await done(tx);
+  tx = db.transaction("s", "readwrite");
+  const c = tx.objectStore("s").openCursor();
+  c.onsuccess = () => {
+    if (c.result) c.result.update({ n: 2, b: new Blob(["updated"]) });
+  };
+  await done(tx);
+  const v = await req(db.transaction("s").objectStore("s").get("a"));
+  assert_equals(v.n, 2);
+  assert_equals(await v.b.text(), "updated");
+});
+
 // Store operations (idbobjectstore_add*.any.js, _put*.any.js, _get*.any.js, _getKey.any.js,
 // _getAll*.any.js, _count*.any.js, _delete*.any.js, _clear*.any.js).
 
@@ -825,6 +886,32 @@ promise_test("writes persist across close and reopen", async (t, env) => {
   assert_equals(await req(s.count()), 49);
   assert_same(await req(s.get(8)), { id: 8, v: 3 });
   assert_equals(await req(s.index("by_v").count(2)), 9);
+});
+
+promise_test("getAll and getAllKeys: IndexedDB 3.0's options form takes query, count and direction, on stores and indexes", async (t, env) => {
+  const db = await openDb(t, env, (db) => {
+    const s = db.createObjectStore("s", { keyPath: "id" });
+    s.createIndex("by_g", "g");
+  });
+  const tx = db.transaction("s", "readwrite");
+  for (let id = 1; id <= 6; id++) tx.objectStore("s").put({ id, g: id % 3 });
+  await done(tx);
+  const s = db.transaction("s").objectStore("s");
+  if (!("getAllRecords" in s)) return; // A browser without IndexedDB 3.0 has no options form to compare.
+  const all = (src: IDBObjectStore | IDBIndex, o: object) => req((src.getAll as (o: object) => IDBRequest)(o));
+  const keys = (src: IDBObjectStore | IDBIndex, o: object) => req((src.getAllKeys as (o: object) => IDBRequest)(o));
+  assert_same(await keys(s, { query: env.KeyRange.bound(2, 5), count: 2 }), [2, 3]);
+  assert_same(await keys(s, { query: env.KeyRange.bound(2, 5), direction: "prev", count: 3 }), [5, 4, 3]);
+  assert_same((await all(s, { direction: "prev" })).map((v: { id: number }) => v.id), [6, 5, 4, 3, 2, 1]);
+  assert_same(await keys(s, {}), [1, 2, 3, 4, 5, 6], "an empty options object is no query");
+  const ix = s.index("by_g");
+  assert_same(await keys(ix, { query: 1 }), [1, 4]);
+  assert_same(await keys(ix, { direction: "prev" }), [5, 2, 4, 1, 6, 3]);
+  assert_same(await keys(ix, { direction: "nextunique" }), [3, 1, 2]);
+  assert_same(await keys(ix, { direction: "prevunique" }), [2, 1, 3]);
+  assert_same((await all(ix, { query: env.KeyRange.lowerBound(1), count: 3, direction: "prev" })).map((v: { id: number }) => v.id), [5, 2, 4]);
+  // A key, a range and an array still mean the old form.
+  assert_same(await keys(s, env.KeyRange.only(3) as unknown as object), [3]);
 });
 
 // Key generators (keygenerator*.any.js).

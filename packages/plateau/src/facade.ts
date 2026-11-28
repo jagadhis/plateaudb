@@ -340,13 +340,13 @@ export class PlateauFactory {
     return cmp(a, b);
   }
 
-  /** On the IndexedDB fallback, the browser's list; plateau's engine does not list its databases yet
-   * and resolves with an empty list. */
+  /** The databases of this origin with their versions; on the IndexedDB fallback, the browser's
+   * list. */
   async databases(): Promise<{ name: string; version: number }[]> {
-    if ((await chooseBackend()) === "indexeddb" && typeof nativeIndexedDB!.databases === "function") {
-      return (await nativeIndexedDB!.databases()) as { name: string; version: number }[];
+    if ((await chooseBackend()) === "indexeddb") {
+      return typeof nativeIndexedDB!.databases === "function" ? ((await nativeIndexedDB!.databases()) as { name: string; version: number }[]) : [];
     }
-    return [];
+    return runtime().call<{ name: string; version: number }[]>({ t: "list" });
   }
 
   /** plateau's own: resolves when this tab is the leader, the one tab of the origin that runs the
@@ -1003,6 +1003,17 @@ function count(n: unknown): number {
   return Math.floor(x);
 }
 
+/** getAll's and getAllKeys's arguments: `(query, count)`, or IndexedDB 3.0's options form
+ * `({ query, count, direction })`, taken when the first argument is not a potentially valid key
+ * range (a key range, number, string, Date, array or binary), as the spec says. */
+function allArgs(q: unknown, n: unknown): { r: WireRange | null; n: number; d?: Direction } {
+  const potentialRange =
+    q === undefined || q === null || typeof q !== "object" || q instanceof PlateauKeyRange || (typeof IDBKeyRange !== "undefined" && q instanceof IDBKeyRange) || Array.isArray(q) || q instanceof Date || q instanceof ArrayBuffer || ArrayBuffer.isView(q);
+  if (potentialRange) return { r: toRange(q, true), n: count(n) };
+  const o = q as { query?: unknown; count?: unknown; direction?: unknown };
+  return { r: toRange(o.query, true), n: count(o.count), d: direction(o.direction) };
+}
+
 /** A point query (a key, not a range): its encoded key. */
 function pointKey(q: unknown): string | undefined {
   if (q instanceof PlateauKeyRange || (typeof IDBKeyRange !== "undefined" && q instanceof IDBKeyRange)) return undefined;
@@ -1084,7 +1095,9 @@ export class PlateauObjectStore {
     }
     const row: PutRow = { v: "", add };
     {
-      row.v = encodeValue(value);
+      const blobs: Blob[] = [];
+      row.v = encodeValue(value, blobs);
+      if (blobs.length) row.b = blobs;
       if (inline) {
         const r = extractKey(value, def.keyPath!);
         if (r === "invalid") throw dataError("Evaluating the object store's key path yielded a value that is not a valid key.");
@@ -1145,12 +1158,12 @@ export class PlateauObjectStore {
 
   getAll(query?: unknown, n?: unknown): PlateauRequest {
     this._ready(false);
-    return this.request({ o: "all", s: this._def.name, r: toRange(query, true), n: count(n), key: false }, "values");
+    return this.request({ o: "all", s: this._def.name, ...allArgs(query, n), key: false }, "values");
   }
 
   getAllKeys(query?: unknown, n?: unknown): PlateauRequest {
     this._ready(false);
-    return this.request({ o: "all", s: this._def.name, r: toRange(query, true), n: count(n), key: true }, "keys");
+    return this.request({ o: "all", s: this._def.name, ...allArgs(query, n), key: true }, "keys");
   }
 
   count(query?: unknown): PlateauRequest {
@@ -1418,12 +1431,12 @@ export class PlateauIndex {
 
   getAll(query?: unknown, n?: unknown): PlateauRequest {
     this._ready();
-    return this.request({ o: "all", s: this.s, i: this._def.name, r: toRange(query, true), n: count(n), key: false }, "values");
+    return this.request({ o: "all", s: this.s, i: this._def.name, ...allArgs(query, n), key: false }, "values");
   }
 
   getAllKeys(query?: unknown, n?: unknown): PlateauRequest {
     this._ready();
-    return this.request({ o: "all", s: this.s, i: this._def.name, r: toRange(query, true), n: count(n), key: true }, "keys");
+    return this.request({ o: "all", s: this.s, i: this._def.name, ...allArgs(query, n), key: true }, "keys");
   }
 
   count(query?: unknown): PlateauRequest {
@@ -1591,7 +1604,7 @@ export class PlateauCursor {
     if (!this.withValues) throw err("InvalidStateError", "A key cursor has no value.");
     const def = this.store._def;
     if (def.keyPath !== null) {
-      encodeValue(value);
+      encodeValue(value, []);
       const r = def.columns ? { key: encodeKey((value as Record<string, unknown>)?.[def.keyPath as string]) } : extractKey(value, def.keyPath);
       if (typeof r !== "object" || r.key !== this.at![1]) throw dataError("The value's key does not match the cursor's primary key.");
       return this.store.store(value, undefined, false, false, this);

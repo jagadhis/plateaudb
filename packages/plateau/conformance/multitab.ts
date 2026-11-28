@@ -109,6 +109,19 @@ test("a write in one tab is visible to reads in every other tab", async (t) => {
   assertEq(all, Array.from({ length: 100 }, (_, k) => [k, `v${k}`]), "every row, read in another tab");
 });
 
+test("a Blob put in one tab reads back with its type and bytes in the others", async (t) => {
+  const [a, b, c] = await t.pages(3);
+  await call(a, "open", "x", t.name, 1, { stores: ["s"] });
+  await call(b, "open", "x", t.name);
+  await call(c, "open", "x", t.name);
+  await call(b, "putBlob", "x", "s", 1, "from tab b");
+  await call(a, "putBlob", "x", "s", 2, "from tab a");
+  for (const reader of [a, b, c]) {
+    assertEq(await call(reader, "blobText", "x", "s", 1), [true, "text/plain", "from tab b"], "the Blob a follower tab put");
+    assertEq(await call(reader, "blobText", "x", "s", 2), [true, "text/plain", "from tab a"], "the Blob the first tab put");
+  }
+});
+
 test("readwrite transactions in different tabs never interleave", async (t) => {
   const [a, b, c] = await t.pages(3);
   await call(a, "open", "x", t.name, 1, { stores: ["s"] });

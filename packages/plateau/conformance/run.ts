@@ -55,7 +55,7 @@ type Impl = "native" | "plateau" | "fallback" | "auto";
 
 /** The ways a page must fall back by itself: an init script that removes what the engine needs, or
  * a WebKit ephemeral (non-persistent) context, where OPFS throws UnknownError. */
-const FALLBACK_CASES: { name: string; browsers: string[]; init?: string; ephemeral?: boolean }[] = [
+const FALLBACK_CASES: { name: string; browsers: string[]; init?: string; ephemeral?: boolean; known?: Record<string, string> }[] = [
   { name: "no OPFS", browsers: ["chromium", "webkit", "firefox"], init: "delete StorageManager.prototype.getDirectory" },
   { name: "no Worker", browsers: ["chromium", "webkit", "firefox"], init: "delete window.Worker" },
   { name: "no WebAssembly", browsers: ["chromium", "webkit", "firefox"], init: "delete window.WebAssembly" },
@@ -63,7 +63,18 @@ const FALLBACK_CASES: { name: string; browsers: string[]; init?: string; ephemer
   // does not load (as where module workers are missing).
   { name: "WASM that does not compile", browsers: ["chromium", "webkit", "firefox"], init: "WebAssembly.compileStreaming = WebAssembly.compile = () => Promise.reject(new Error('blocked'))" },
   { name: "a worker that does not load", browsers: ["chromium", "webkit", "firefox"], init: "const W = window.Worker; window.Worker = function (u, o) { return new W('/no-such-worker.js', o); }" },
-  { name: "WebKit ephemeral context", browsers: ["webkit"], ephemeral: true },
+  {
+    name: "WebKit ephemeral context",
+    browsers: ["webkit"],
+    ephemeral: true,
+    // There the fallback is WebKit's IndexedDB in a private session, which stores no Blob.
+    known: Object.fromEntries(
+      [
+        "values: a Blob and a File round-trip with their bytes, type, name and lastModified, also held twice and after reopen",
+        "values: a Blob put through a cursor's update and with an out-of-line key reads back",
+      ].map((name) => [name, "WebKit's IndexedDB in an ephemeral session fails to store a Blob (UnknownError: Error preparing Blob/File data to be stored in object store)"]),
+    ),
+  },
 ];
 
 /** Runs the suite in one page; returns its results, the backend it ran on and, on `auto`, how its
@@ -152,7 +163,7 @@ for (const b of browsers) {
       console.log(`[${b}] ${c.name}: expected backend indexeddb and a working first open`);
       bad = true;
     }
-    if (compare(b, c.name, native, results, {})) bad = true;
+    if (compare(b, c.name, native, results, c.known ?? {})) bad = true;
   }
 }
 if (jsonOut) await writeFile(jsonOut, JSON.stringify(report, null, 2));

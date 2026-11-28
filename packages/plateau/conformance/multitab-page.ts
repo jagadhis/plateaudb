@@ -111,6 +111,20 @@ const tab = {
     return keys.map((k, i) => [k, values[i]]);
   },
 
+  /** Puts a Blob holding `text` (type text/plain) under `key`. */
+  async putBlob(h: string, store: string, key: IDBValidKey, text: string) {
+    const tx = db(h).transaction(store, "readwrite");
+    tx.objectStore(store).put({ blob: new Blob([text], { type: "text/plain" }) }, key);
+    await done(tx);
+  },
+
+  /** The type and text of the Blob stored under `key`. */
+  async blobText(h: string, store: string, key: IDBValidKey) {
+    const v = await req(db(h).transaction(store, "readonly").objectStore(store).get(key));
+    const b = (v as { blob: Blob }).blob;
+    return [b instanceof Blob, b.type, await b.text()];
+  },
+
   async count(h: string, store: string): Promise<number> {
     return req(db(h).transaction(store, "readonly").objectStore(store).count());
   },
