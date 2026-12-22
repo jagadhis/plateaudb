@@ -6,8 +6,13 @@ It keeps a compressed bitmap of row ids for each value of a field you declare, s
 filters on several fields (`team = 7 AND state IN (1, 2) ORDER BY updatedAt DESC LIMIT 50`) costs
 roughly the size of its result, not the size of the table.
 
-Status: 0.4.0, pre-1.0. Read [Known limits](#known-limits) before you put data in it that you
-cannot rebuild.
+It is for web apps that keep a lot of data in the browser and filter it by several fields at once:
+offline-first and local-first apps, sync clients, issue trackers and inboxes. If your app already
+uses IndexedDB or Dexie, switching takes a few lines (see [Use it](#use-it) and
+[Use with Dexie](#use-with-dexie)).
+
+Status: 0.4.0, pre-1.0; [CHANGELOG.md](CHANGELOG.md) lists each release. Read
+[Known limits](#known-limits) before you put data in it that you cannot rebuild.
 
 ## Install
 
