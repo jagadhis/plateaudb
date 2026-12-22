@@ -22,7 +22,11 @@ if (!process.argv.includes("--skip-wasm")) {
   const sysroot = (await $`rustc --print sysroot`.nothrow().quiet().text()).trim();
   const toolchain = sysroot.includes("rustup") ? sysroot : `${process.env.HOME}/.rustup/toolchains/stable-aarch64-apple-darwin`;
   const PATH = `${toolchain}/bin:${process.env.HOME}/.cargo/bin:${process.env.PATH}`;
-  await $`wasm-pack build ${here("../../crates/engine")} --target web --release`.env({ ...process.env, PATH });
+  // Remap build paths so the wasm carries no home directory in its panic strings. RUSTFLAGS replaces
+  // .cargo/config.toml's rustflags, so the simd128 flag is repeated here.
+  const home = process.env.HOME ?? "";
+  const RUSTFLAGS = `-C target-feature=+simd128 --remap-path-prefix=${home}/.cargo/registry/src=/cargo/registry --remap-path-prefix=${home}=~`;
+  await $`wasm-pack build ${here("../../crates/engine")} --target web --release`.env({ ...process.env, PATH, RUSTFLAGS });
 }
 if (!existsSync(`${pkg}plateau_engine_bg.wasm`)) throw new Error(`no engine build in ${pkg}; run without --skip-wasm`);
 
